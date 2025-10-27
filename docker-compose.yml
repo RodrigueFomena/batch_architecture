@@ -1,0 +1,161 @@
+services:
+  extraction:
+    build: ./extraction
+    volumes:
+      - ./data:/app/data
+    environment:
+      - KAGGLE_USERNAME=${KAGGLE_USERNAME}
+      - KAGGLE_KEY=${KAGGLE_KEY}
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+        reservations:
+          memory: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /app/data/fraud_combined.csv || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  storage:
+    image: postgres:latest
+    environment:
+      - POSTGRES_DB=${DB_NAME}
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    volumes:
+      - ./storage/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 256m
+  ingestion:
+    build: ./ingestion
+    depends_on:
+      storage:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - .env
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+        reservations:
+          memory: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U ${DB_USER} -d ${DB_NAME} -c 'SELECT COUNT(*) FROM raw_data;' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  processing:
+    build: ./processing
+    depends_on:
+      storage:
+        condition: service_healthy
+    env_file:
+      - .env
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+        reservations:
+          memory: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U ${DB_USER} -d ${DB_NAME} -c 'SELECT COUNT(*) FROM table_2019_Q1;' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  serving:
+    build: ./serving
+    depends_on:
+      storage:
+        condition: service_healthy
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8000/aggregated-data/2019_Q1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 256m
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:latest
+    volumes:
+      - ./prometheus/postgres-exporter/postgres_exporter.yml:/config.yml
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${DB_USER}:${DB_PASSWORD}@storage:5432/${DB_NAME}?sslmode=disable
+    ports:
+      - "9187:9187"
+    depends_on:
+      storage:
+        condition: service_healthy
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+        reservations:
+          memory: 128m
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    depends_on:
+      - prometheus
+    networks:
+      - app-network
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 256m
+networks:
+  app-network:
+    driver: bridge

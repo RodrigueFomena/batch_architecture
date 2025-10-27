@@ -1,0 +1,2 @@
+# Postgres Exporter configuration
+data_source_name: postgresql://${DB_USER}:${DB_PASSWORD}@storage:5432/${DB_NAME}?sslmode=disable
